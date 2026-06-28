@@ -24,7 +24,7 @@
  *       Just do me a favor and let me know how you improve the code.
  *       Thanks.
  *
- *  Unix-ification by Stefan Partheymüller
+ *  Unix-ification by Stefan PartheymÃ¼ller
  *  (other people have made Unix-compatible alterations-- I just ended up using
  *   Stefan's because it involved the least re-work)
  *
@@ -96,6 +96,7 @@
 
 #include "mp3gain.h"  /*jzitt*/
 #include "rg_error.h" /*jzitt*/
+#include "win_unicode.h"
 
 #define HEADERSIZE 4
 
@@ -121,21 +122,21 @@ typedef struct {
 
 /* Yes, yes, I know I should do something about these globals */
 
-wbuffer writebuffer[WRITEBUFFERSIZE];
+__declspec(thread) wbuffer writebuffer[WRITEBUFFERSIZE];
 
-unsigned long writebuffercnt;
+__declspec(thread) unsigned long writebuffercnt;
 
-unsigned char buffer[BUFFERSIZE];
+__declspec(thread) unsigned char buffer[BUFFERSIZE];
 
 int writeself = 0;
 int QuietMode = 0;
 int UsingTemp = 0;
-int NowWriting = 0;
-double lastfreq = -1.0;
+__declspec(thread) int NowWriting = 0;
+__declspec(thread) double lastfreq = -1.0;
 
 int whichChannel = 0;
-int BadLayer = 0;
-int LayerSet = 0;
+__declspec(thread) int BadLayer = 0;
+__declspec(thread) int LayerSet = 0;
 int Reckless = 0;
 int wrapGain = 0;
 int undoChanges = 0;
@@ -148,20 +149,20 @@ static int useId3 = 0;
 
 int gSuccess;
 
-long inbuffer;
-unsigned long bitidx;
-unsigned char *wrdpntr;
-unsigned char *curframe;
+__declspec(thread) long inbuffer;
+__declspec(thread) unsigned long bitidx;
+__declspec(thread) unsigned char *wrdpntr;
+__declspec(thread) unsigned char *curframe;
 
-char *curfilename;
+__declspec(thread) char *curfilename;
 
-FILE *inf = NULL;
+__declspec(thread) FILE *inf = NULL;
 
-FILE *outf;
+__declspec(thread) FILE *outf;
 
 short int saveTime;
 
-unsigned long filepos;
+__declspec(thread) unsigned long filepos;
 
 static const double bitrate[4][16] = {
 	{ 1,  8, 16, 24, 32, 40, 48, 56,  64,  80,  96, 112, 128, 144, 160, 1 },
@@ -1227,6 +1228,7 @@ void showVersion(char *progname) {
 	fprintf(stderr,"aacgain version %s, derived from mp3gain version %s\n",AACGAIN_VERSION,MP3GAIN_VERSION);
 #else
 	fprintf(stderr,"%s version %s\n",progname,MP3GAIN_VERSION);
+	fprintf(stderr,"multi-threaded single song analysis version by Thomas Boehnlein\n");
 #endif
 }
 
@@ -1404,6 +1406,22 @@ void dumpTaginfo(struct MP3GainTagInfo *info) {
   fprintf(stderr, "haveMinMaxGain      %d  min %d  max %d\n",info->haveMinMaxGain, info->minGain, info->maxGain);
 }
 
+void ap_printf(struct MP3GainTagInfo *tag, const char *format, ...) {
+    va_list args;
+    char temp[1024];
+    int len;
+    va_start(args, format);
+    len = vsnprintf(temp, sizeof(temp), format, args);
+    va_end(args);
+    if (len > 0) {
+        size_t current_len = strlen(tag->outputText);
+        if (current_len + (size_t)len < sizeof(tag->outputText)) {
+            memcpy(tag->outputText + current_len, temp, (size_t)len + 1);
+        }
+    }
+}
+
+
 
 #ifdef WIN32
 int __cdecl main(int argc, char **argv) { /*make sure this one is standard C declaration*/
@@ -1411,6 +1429,7 @@ int __cdecl main(int argc, char **argv) { /*make sure this one is standard C dec
 int main(int argc, char **argv) {
 #endif
 	MPSTR mp;
+	init_win_unicode(&argc, &argv);
 	unsigned long ok;
 	int mode;
 	int crcflag;
@@ -1869,12 +1888,13 @@ int main(int argc, char **argv) {
 		}
 	}
 
+    ClearGlobalAlbumGain();
+    #pragma omp parallel for private(mp, ok, maxsample, maxgain, mingain, analysisError, dBchange, dblGainChange, intGainChange, intAlbumGainChange, nprocsamp, mode, crcflag, Xingcheck, frame, nchan, bitridx, freqidx, bytesinframe, sideinfo_len, mpegver, decodeSuccess, curTag, goAhead, gFilesize, lsamples, rsamples, first)
     for (mainloop = fileStart; mainloop < argc; mainloop++) {
 #ifdef AACGAIN
         AACGainHandle aacH = aacInfo[mainloop];
 #endif
-        memset(&mp, 0, sizeof(mp));
-
+        InitMP3(&mp);
 	  // if the entire Album requires some kind of recalculation, then each track needs it
 	  tagInfo[mainloop].recalc |= albumRecalc; 
 
@@ -1898,74 +1918,74 @@ int main(int argc, char **argv) {
 			    intAlbumGainChange = (int)(dblGainChange) + (dblGainChange < 0 ? -1 : 1);
 		  }
             if (!databaseFormat) {
-		        fprintf(stdout,"%s\n",argv[mainloop]);
+		        ap_printf(tagInfo + mainloop,"%s\n",argv[mainloop]);
                 if (curTag->haveTrackGain) {
-                    fprintf(stdout,"Recommended \"Track\" dB change: %f\n",curTag->trackGain);
-			        fprintf(stdout,"Recommended \"Track\" mp3 gain change: %d\n",intGainChange);
+                    ap_printf(tagInfo + mainloop,"Recommended \"Track\" dB change: %f\n",curTag->trackGain);
+			        ap_printf(tagInfo + mainloop,"Recommended \"Track\" mp3 gain change: %d\n",intGainChange);
                     if (curTag->haveTrackPeak) {
 			            if (curTag->trackPeak * (Float_t)(pow(2.0,(double)(intGainChange)/4.0)) > 1.0) {
-				            fprintf(stdout,"WARNING: some clipping may occur with this gain change!\n");
+				            ap_printf(tagInfo + mainloop,"WARNING: some clipping may occur with this gain change!\n");
 			            }
                     }
                 }
                 if (curTag->haveTrackPeak)
-			        fprintf(stdout,"Max PCM sample at current gain: %f\n",curTag->trackPeak * 32768.0);
+			        ap_printf(tagInfo + mainloop,"Max PCM sample at current gain: %f\n",curTag->trackPeak * 32768.0);
                 if (curTag->haveMinMaxGain) {
-                    fprintf(stdout,"Max mp3 global gain field: %d\n",curTag->maxGain);
-                    fprintf(stdout,"Min mp3 global gain field: %d\n",curTag->minGain);
+                    ap_printf(tagInfo + mainloop,"Max mp3 global gain field: %d\n",curTag->maxGain);
+                    ap_printf(tagInfo + mainloop,"Min mp3 global gain field: %d\n",curTag->minGain);
                 }
 				if (curTag->haveAlbumGain) {
-                    fprintf(stdout,"Recommended \"Album\" dB change: %f\n",curTag->albumGain);
-			        fprintf(stdout,"Recommended \"Album\" mp3 gain change: %d\n",intAlbumGainChange);
+                    ap_printf(tagInfo + mainloop,"Recommended \"Album\" dB change: %f\n",curTag->albumGain);
+			        ap_printf(tagInfo + mainloop,"Recommended \"Album\" mp3 gain change: %d\n",intAlbumGainChange);
                     if (curTag->haveTrackPeak) {
 			            if (curTag->trackPeak * (Float_t)(pow(2.0,(double)(intAlbumGainChange)/4.0)) > 1.0) {
-				            fprintf(stdout,"WARNING: some clipping may occur with this gain change!\n");
+				            ap_printf(tagInfo + mainloop,"WARNING: some clipping may occur with this gain change!\n");
 			            }
                     }
 				}
 				if (curTag->haveAlbumPeak) {
-			        fprintf(stdout,"Max Album PCM sample at current gain: %f\n",curTag->albumPeak * 32768.0);
+			        ap_printf(tagInfo + mainloop,"Max Album PCM sample at current gain: %f\n",curTag->albumPeak * 32768.0);
 				}
                 if (curTag->haveAlbumMinMaxGain) {
-                    fprintf(stdout,"Max Album mp3 global gain field: %d\n",curTag->albumMaxGain);
-                    fprintf(stdout,"Min Album mp3 global gain field: %d\n",curTag->albumMinGain);
+                    ap_printf(tagInfo + mainloop,"Max Album mp3 global gain field: %d\n",curTag->albumMaxGain);
+                    ap_printf(tagInfo + mainloop,"Min Album mp3 global gain field: %d\n",curTag->albumMinGain);
                 }
-			    fprintf(stdout,"\n");
+			    ap_printf(tagInfo + mainloop,"\n");
             } else {
-			    fprintf(stdout,"%s\t",argv[mainloop]);
+			    ap_printf(tagInfo + mainloop,"%s\t",argv[mainloop]);
                 if (curTag->haveTrackGain) {
-                    fprintf(stdout,"%d\t",intGainChange);
-			        fprintf(stdout,"%f\t",curTag->trackGain);
+                    ap_printf(tagInfo + mainloop,"%d\t",intGainChange);
+			        ap_printf(tagInfo + mainloop,"%f\t",curTag->trackGain);
                 } else {
-                    fprintf(stdout,"NA\tNA\t");
+                    ap_printf(tagInfo + mainloop,"NA\tNA\t");
                 }
                 if (curTag->haveTrackPeak) {
-                    fprintf(stdout,"%f\t",curTag->trackPeak * 32768.0);
+                    ap_printf(tagInfo + mainloop,"%f\t",curTag->trackPeak * 32768.0);
                 } else {
-                    fprintf(stdout,"NA\t");
+                    ap_printf(tagInfo + mainloop,"NA\t");
                 }
                 if (curTag->haveMinMaxGain) {
-                    fprintf(stdout,"%d\t",curTag->maxGain);
-			        fprintf(stdout,"%d\t",curTag->minGain);
+                    ap_printf(tagInfo + mainloop,"%d\t",curTag->maxGain);
+			        ap_printf(tagInfo + mainloop,"%d\t",curTag->minGain);
                 } else {
-                    fprintf(stdout,"NA\tNA\t");
+                    ap_printf(tagInfo + mainloop,"NA\tNA\t");
                 }
                 if (curTag->haveAlbumGain) {
-                    fprintf(stdout,"%d\t",intAlbumGainChange);
-			        fprintf(stdout,"%f\t",curTag->albumGain);
+                    ap_printf(tagInfo + mainloop,"%d\t",intAlbumGainChange);
+			        ap_printf(tagInfo + mainloop,"%f\t",curTag->albumGain);
                 } else {
-                    fprintf(stdout,"NA\tNA\t");
+                    ap_printf(tagInfo + mainloop,"NA\tNA\t");
                 }
                 if (curTag->haveAlbumPeak) {
-                    fprintf(stdout,"%f\t",curTag->albumPeak * 32768.0);
+                    ap_printf(tagInfo + mainloop,"%f\t",curTag->albumPeak * 32768.0);
                 } else {
-                    fprintf(stdout,"NA\t");
+                    ap_printf(tagInfo + mainloop,"NA\t");
                 }
                 if (curTag->haveAlbumMinMaxGain) {
-                    fprintf(stdout,"%d\t",curTag->albumMaxGain);
-			        fprintf(stdout,"%d\n",curTag->albumMinGain);
+                    ap_printf(tagInfo + mainloop,"%d\t",curTag->albumMaxGain);
+			        ap_printf(tagInfo + mainloop,"%d\n",curTag->albumMinGain);
                 } else {
-                    fprintf(stdout,"NA\tNA\n");
+                    ap_printf(tagInfo + mainloop,"NA\tNA\n");
                 }
 			    fflush(stdout);
 		    }
@@ -1977,7 +1997,7 @@ int main(int argc, char **argv) {
 					fprintf(stderr,"Undoing mp3gain changes (%d,%d) to %s...\n", tagInfo[mainloop].undoLeft, tagInfo[mainloop].undoRight, argv[mainloop]);
 
 				if (databaseFormat)
-					fprintf(stdout,"%s\t%d\t%d\n", argv[mainloop], tagInfo[mainloop].undoLeft, tagInfo[mainloop].undoRight);
+					ap_printf(tagInfo + mainloop,"%s\t%d\t%d\n", argv[mainloop], tagInfo[mainloop].undoLeft, tagInfo[mainloop].undoRight);
 
 				changeGainAndTag(argv[mainloop] AACGAIN_ARG(aacH),
 				    tagInfo[mainloop].undoLeft, tagInfo[mainloop].undoRight,
@@ -1985,7 +2005,7 @@ int main(int argc, char **argv) {
 
 		  } else {
 				if (databaseFormat) {
-					fprintf(stdout,"%s\t0\t0\n",argv[mainloop]);
+					ap_printf(tagInfo + mainloop,"%s\t0\t0\n",argv[mainloop]);
 				} else if (!QuietMode) {
 					if (tagInfo[mainloop].haveUndo) {
 						fprintf(stderr,"No changes to undo in %s\n",argv[mainloop]);
@@ -2042,11 +2062,11 @@ int main(int argc, char **argv) {
           if ((!QuietMode)&&(!databaseFormat))
               fprintf(stderr,"Deleting tag info of %s...\n", argv[mainloop]);
           if (databaseFormat)
-              fprintf(stdout,"%s\tNA\tNA\tNA\tNA\tNA\n", argv[mainloop]);
+              ap_printf(tagInfo + mainloop,"%s\tNA\tNA\tNA\tNA\tNA\n", argv[mainloop]);
       }
 	  else {
 		  if (!databaseFormat)
-		    fprintf(stdout,"%s\n",argv[mainloop]);
+		    ap_printf(tagInfo + mainloop,"%s\n",argv[mainloop]);
 		  		  
 		  if (tagInfo[mainloop].recalc > 0) {
 			  gFilesize = getSizeOfFile(argv[mainloop]);
@@ -2062,7 +2082,7 @@ int main(int argc, char **argv) {
 #else
 		  if ((inf == NULL)&&(tagInfo[mainloop].recalc > 0)) {
 #endif
-			  fprintf(stdout, "Can't open %s for reading\n",argv[mainloop]);
+			  ap_printf(tagInfo + mainloop, "Can't open %s for reading\n",argv[mainloop]);
               fflush(stdout);
 		  }
 		  else {
@@ -2087,18 +2107,10 @@ int main(int argc, char **argv) {
                 {
                     int rc;
 
-					if (first) {
-						lastfreq = aac_get_sample_rate(aacH);
-						InitGainAnalysis((long)lastfreq);
-						analysisError = 0;
-						first = 0;
-					}
-					else {
-						if (aac_get_sample_rate(aacH) != lastfreq) {
-							lastfreq = aac_get_sample_rate(aacH);
-							ResetSampleFrequency ((long)lastfreq);
-						}
-                    }
+					InitGainAnalysis((long)aac_get_sample_rate(aacH));
+					analysisError = 0;
+
+                    #pragma omp atomic
 
                     numFiles++;
 
@@ -2148,7 +2160,7 @@ int main(int argc, char **argv) {
 				if (!ok) {
 #endif
                     if (!BadLayer) {
-						fprintf(stdout,"Can't find any valid MP3 frames in file %s\n",argv[mainloop]);
+						ap_printf(tagInfo + mainloop,"Can't find any valid MP3 frames in file %s\n",argv[mainloop]);
                         fflush(stdout);
                     }
 				}
@@ -2161,6 +2173,7 @@ int main(int argc, char **argv) {
 #ifdef AACGAIN
 					if (!aacH || (tagInfo[mainloop].recalc == 0))
 #endif
+                        #pragma omp atomic
                         numFiles++;
 					
 #ifdef AACGAIN
@@ -2184,7 +2197,7 @@ int main(int argc, char **argv) {
 								(Xingcheck[0] == 'I' && Xingcheck[1] == 'n' && Xingcheck[2] == 'f' && Xingcheck[3] == 'o')) {
 							bitridx = (curframe[2] >> 4) & 0x0F;
 							if (bitridx == 0) {
-								fprintf(stdout, "%s is free format (not currently supported)\n",curfilename);
+								ap_printf(tagInfo + mainloop, "%s is free format (not currently supported)\n",curfilename);
 								fflush(stdout);
 								ok = 0;
 							}
@@ -2207,18 +2220,8 @@ int main(int argc, char **argv) {
 								mpegver = (curframe[1] >> 3) & 0x03;
 								freqidx = (curframe[2] >> 2) & 0x03;
 								
-								if (first) {
-									lastfreq = frequency[mpegver][freqidx];
-									InitGainAnalysis((long)(lastfreq * 1000.0));
-									analysisError = 0;
-									first = 0;
-								}
-								else {
-									if (frequency[mpegver][freqidx] != lastfreq) {
-										lastfreq = frequency[mpegver][freqidx];
-										ResetSampleFrequency ((long)(lastfreq * 1000.0));
-									}
-								}
+								InitGainAnalysis((long)(frequency[mpegver][freqidx] * 1000.0));
+								analysisError = 0;
 							}
 						}
 						else {
@@ -2228,7 +2231,7 @@ int main(int argc, char **argv) {
 						while (ok) {
 							bitridx = (curframe[2] >> 4) & 0x0F;
 							if (bitridx == 0) {
-								fprintf(stdout,"%s is free format (not currently supported)\n",curfilename);
+								ap_printf(tagInfo + mainloop,"%s is free format (not currently supported)\n",curfilename);
 								fflush(stdout);
 								ok = 0;
 							}
@@ -2308,15 +2311,18 @@ int main(int argc, char **argv) {
 					if (tagInfo[mainloop].recalc & FULL_RECALC) {
 						if (maxAmpOnly)
 							dBchange = 0;
-						else
+						else {
 							dBchange = GetTitleGain();
+							AccumulateAlbumGain();
+						}
 					} else {
 						dBchange = tagInfo[mainloop].trackGain;
 					}
 
 					if (dBchange == GAIN_NOT_ENOUGH_SAMPLES) {
-						fprintf(stdout,"Not enough samples in %s to do analysis\n",argv[mainloop]);
+						ap_printf(tagInfo + mainloop,"Not enough samples in %s to do analysis\n",argv[mainloop]);
                         fflush(stdout);
+						#pragma omp atomic
 						numFiles--;
 					}
 					else {
@@ -2363,20 +2369,20 @@ int main(int argc, char **argv) {
 						intGainChange += mp3GainMod;
 
 						if (databaseFormat) {
-							fprintf(stdout,"%s\t%d\t%f\t%f\t%d\t%d\n",argv[mainloop],intGainChange,dBchange,maxsample,maxgain,mingain);
+							ap_printf(tagInfo + mainloop,"%s\t%d\t%f\t%f\t%d\t%d\n",argv[mainloop],intGainChange,dBchange,maxsample,maxgain,mingain);
 							fflush(stdout);
 						}
 						if ((!applyTrack)&&(!applyAlbum)) {
 							if (!databaseFormat) {
-								fprintf(stdout,"Recommended \"Track\" dB change: %f\n",dBchange);
-								fprintf(stdout,"Recommended \"Track\" mp3 gain change: %d\n",intGainChange);
+								ap_printf(tagInfo + mainloop,"Recommended \"Track\" dB change: %f\n",dBchange);
+								ap_printf(tagInfo + mainloop,"Recommended \"Track\" mp3 gain change: %d\n",intGainChange);
 								if (maxsample * (Float_t)(pow(2.0,(double)(intGainChange)/4.0)) > 32767.0) {
-									fprintf(stdout,"WARNING: some clipping may occur with this gain change!\n");
+									ap_printf(tagInfo + mainloop,"WARNING: some clipping may occur with this gain change!\n");
 								}
-								fprintf(stdout,"Max PCM sample at current gain: %f\n",maxsample);
-                                fprintf(stdout,"Max mp3 global gain field: %d\n",maxgain);
-                                fprintf(stdout,"Min mp3 global gain field: %d\n",mingain);
-								fprintf(stdout,"\n");
+								ap_printf(tagInfo + mainloop,"Max PCM sample at current gain: %f\n",maxsample);
+                                ap_printf(tagInfo + mainloop,"Max mp3 global gain field: %d\n",maxgain);
+                                ap_printf(tagInfo + mainloop,"Min mp3 global gain field: %d\n",mingain);
+								ap_printf(tagInfo + mainloop,"\n");
 							}
 						}
 						else if (applyTrack) {
@@ -2387,9 +2393,9 @@ int main(int argc, char **argv) {
 							goAhead = !0;
 							
 							if (intGainChange == 0) {
-								fprintf(stdout,"No changes to %s are necessary\n",argv[mainloop]);
+								ap_printf(tagInfo + mainloop,"No changes to %s are necessary\n",argv[mainloop]);
 								if (!skipTag && tagInfo[mainloop].dirty) {
-									fprintf(stdout,"...but tag needs update: Writing tag information for %s\n",argv[mainloop]);
+									ap_printf(tagInfo + mainloop,"...but tag needs update: Writing tag information for %s\n",argv[mainloop]);
 									WriteMP3GainTag(argv[mainloop] AACGAIN_ARG(aacInfo[mainloop]), tagInfo + mainloop, fileTags + mainloop, saveTime);
 								}
 							}
@@ -2397,20 +2403,20 @@ int main(int argc, char **argv) {
                                 if (autoClip) {
                                     int intMaxNoClipGain = (int)(floor(4.0 * log10(32767.0 / maxsample) / log10(2.0)));
                                     if (intGainChange > intMaxNoClipGain) {
-                                        fprintf(stdout,"Applying auto-clipped mp3 gain change of %d to %s\n(Original suggested gain was %d)\n",intMaxNoClipGain,argv[mainloop],intGainChange);
+                                        ap_printf(tagInfo + mainloop,"Applying auto-clipped mp3 gain change of %d to %s\n(Original suggested gain was %d)\n",intMaxNoClipGain,argv[mainloop],intGainChange);
                                         intGainChange = intMaxNoClipGain;
                                     }
                                 } else if (!ignoreClipWarning) {
                                     if (maxsample * (Float_t)(pow(2.0,(double)(intGainChange)/4.0)) > 32767.0) {
                                         if (queryUserForClipping(argv[mainloop],intGainChange)) {
-    									    fprintf(stdout,"Applying mp3 gain change of %d to %s...\n",intGainChange,argv[mainloop]);
+    									    ap_printf(tagInfo + mainloop,"Applying mp3 gain change of %d to %s...\n",intGainChange,argv[mainloop]);
                                         } else {
                                             goAhead = 0;
                                         }
                                     }
                                 }
                                 if (goAhead) {
-									fprintf(stdout,"Applying mp3 gain change of %d to %s...\n",intGainChange,argv[mainloop]);
+									ap_printf(tagInfo + mainloop,"Applying mp3 gain change of %d to %s...\n",intGainChange,argv[mainloop]);
                                     if (skipTag) {
 	                                    changeGain(argv[mainloop] AACGAIN_ARG(aacH), intGainChange, intGainChange);
                                     } else {
@@ -2418,7 +2424,7 @@ int main(int argc, char **argv) {
                                             intGainChange,intGainChange, tagInfo + mainloop, fileTags + mainloop);
                                     }
                                 } else if (!skipTag && tagInfo[mainloop].dirty) {
-									fprintf(stdout,"Writing tag information for %s\n",argv[mainloop]);
+									ap_printf(tagInfo + mainloop,"Writing tag information for %s\n",argv[mainloop]);
     								WriteMP3GainTag(argv[mainloop] AACGAIN_ARG(aacH), tagInfo + mainloop, fileTags + mainloop, saveTime);
 								}
 							}
@@ -2524,7 +2530,15 @@ int main(int argc, char **argv) {
 			intGainChange += mp3GainMod;
 
 
-			if (databaseFormat) {
+				for (mainloop = fileStart; mainloop < argc; mainloop++) {
+		if (tagInfo[mainloop].outputText[0] != '\0') {
+			fprintf(stdout, "%s", tagInfo[mainloop].outputText);
+			tagInfo[mainloop].outputText[0] = '\0';
+		}
+	}
+	fflush(stdout);
+
+	if (databaseFormat) {
 				fprintf(stdout,"\"Album\"\t%d\t%f\t%f\t%d\t%d\n",intGainChange,dBchange,maxmaxsample * 32768.0 ,maxmaxgain,minmingain);
 				fflush(stdout);
 			}
@@ -2549,13 +2563,14 @@ int main(int argc, char **argv) {
 /*MAA*/					intGainChange = intMaxNoClipGain;
 /*MAA*/				}
 /*MAA*/			}
+				#pragma omp parallel for private(goAhead)
 				for (mainloop = fileStart; mainloop < argc; mainloop++) {
 					if (fileok[mainloop]) {
 						goAhead = !0;
 						if (intGainChange == 0) {
-							fprintf(stdout,"\nNo changes to %s are necessary\n",argv[mainloop]);
+							ap_printf(tagInfo + mainloop,"\nNo changes to %s are necessary\n",argv[mainloop]);
 							if (!skipTag && tagInfo[mainloop].dirty) {
-								fprintf(stdout,"...but tag needs update: Writing tag information for %s\n",argv[mainloop]);
+								ap_printf(tagInfo + mainloop,"...but tag needs update: Writing tag information for %s\n",argv[mainloop]);
     							WriteMP3GainTag(argv[mainloop] AACGAIN_ARG(aacInfo[mainloop]), tagInfo + mainloop, fileTags + mainloop, saveTime);
 							}
 						}
@@ -2565,14 +2580,14 @@ int main(int argc, char **argv) {
 									goAhead = queryUserForClipping(argv[mainloop],intGainChange);
 							}
 							if (goAhead) {
-								fprintf(stdout,"Applying mp3 gain change of %d to %s...\n",intGainChange,argv[mainloop]);
+								ap_printf(tagInfo + mainloop,"Applying mp3 gain change of %d to %s...\n",intGainChange,argv[mainloop]);
 								if (skipTag) {
 									changeGain(argv[mainloop] AACGAIN_ARG(aacInfo[mainloop]), intGainChange, intGainChange);
 								} else {
 									changeGainAndTag(argv[mainloop] AACGAIN_ARG(aacInfo[mainloop]), intGainChange, intGainChange, tagInfo + mainloop, fileTags + mainloop);
 								}
 							} else if (!skipTag && tagInfo[mainloop].dirty) {
-								fprintf(stdout,"Writing tag information for %s\n",argv[mainloop]);
+								ap_printf(tagInfo + mainloop,"Writing tag information for %s\n",argv[mainloop]);
     							WriteMP3GainTag(argv[mainloop] AACGAIN_ARG(aacInfo[mainloop]), tagInfo + mainloop, fileTags + mainloop, saveTime);
 							}
 						}
@@ -2582,6 +2597,14 @@ int main(int argc, char **argv) {
 		}
 	}
 	
+	for (mainloop = fileStart; mainloop < argc; mainloop++) {
+		if (tagInfo[mainloop].outputText[0] != '\0') {
+			fprintf(stdout, "%s", tagInfo[mainloop].outputText);
+			tagInfo[mainloop].outputText[0] = '\0';
+		}
+	}
+	fflush(stdout);
+
 	/* update file tags */
 	if ((!applyTrack)&&
         (!applyAlbum)&&
@@ -2599,6 +2622,14 @@ int main(int argc, char **argv) {
 			}
 		}
 	}
+
+    for (mainloop = fileStart; mainloop < argc; mainloop++) {
+		if (tagInfo[mainloop].outputText[0] != '\0') {
+			fprintf(stdout, "%s", tagInfo[mainloop].outputText);
+			tagInfo[mainloop].outputText[0] = '\0';
+		}
+	}
+	fflush(stdout);
 
     free(tagInfo);
 	/* now stored in tagInfo--- free(maxsample); */
